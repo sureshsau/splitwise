@@ -352,7 +352,22 @@ npm run dev
 
 ---
 
-## 🔍 6. Live Interview Traceability Guide
+## 🚀 6. Cloud Deployment Setup (Vercel & Render)
+
+### 💻 Frontend Deployment (Vercel)
+The Next.js 14 frontend is pre-configured for Vercel in [vercel.json](file:///e:/splitwise/frontend/vercel.json).
+1. Go to your **Vercel Dashboard** and click **Add New > Project**.
+2. Import this git repository.
+3. In **Project Settings**, configure:
+   * **Root Directory:** Set to `frontend`.
+   * **Framework Preset:** Next.js (automatically detected).
+4. Add the following **Environment Variable** in Vercel:
+   * `NEXT_PUBLIC_API_URL`: The URL of your deployed backend REST API (e.g., `https://splitwise-pro-backend.onrender.com`). Note: do not add trailing slashes or `/api` suffix.
+5. Click **Deploy**. Vercel will install dependencies, compile, and deploy the application.
+
+---
+
+## 🔍 7. Live Interview Traceability Guide
 
 Use this section to prepare for the live session with evaluators. It links directly to the codebase where key requirements are solved.
 
