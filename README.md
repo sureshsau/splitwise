@@ -1,81 +1,80 @@
-# 💸 SplitWise Pro — Next-Generation Shared Expense & Balance Settlement Platform
+# 💸 SplitWise Pro — Premium Shared Expense & Balance Settlement Platform
 
-Welcome to **SplitWise Pro**, a premium shared expense management platform that combines classic expense-splitting features with WhatsApp-style real-time group chat, bank statement CSV ingestion, automated anomaly detection, multi-currency support, a two-tier approval workflow, and an immutable audit logging engine.
+Welcome to **SplitWise Pro**, a next-generation shared expense management platform. Built to address real-world financial tracking in shared households and group travel, the system pairs Splitwise splitting paradigms with WhatsApp-style real-time group chat, secure in-memory bank statement CSV ingestion, automated anomaly detection, multi-currency conversion, two-tier approvals, and an immutable audit trail.
 
-This repository is structured as a monorepo containing a **Next.js 14** (React 19, Tailwind CSS) frontend and a **Node.js/Express** backend backed by a relational **PostgreSQL** database and the **Prisma ORM**.
+This repository is organized as a monorepo containing a **Next.js 14** App Router frontend (React 19, Tailwind CSS) and an **Express.js** backend powered by **PostgreSQL** and the **Prisma ORM**.
 
 ---
 
 ## 🗺️ 1. Systems Architecture
 
-The system is designed with a decoupled real-time architecture. Client interaction flows either through stateless **HTTP REST endpoints** or full-duplex **WebSockets** (using Socket.io) for live updates.
+SplitWise Pro separates stateless API transactions from real-time events, ensuring high scalability and responsive data syncing.
 
 ```mermaid
 flowchart TD
-    subgraph Client [Frontend Next.js Client]
-        UI[React 19 View / Dashboard]
-        Redux[Redux Toolkit & RTK Query]
-        SocketClient[Socket.io Client]
+    subgraph Client_Layer [Client Layer — Next.js 14]
+        UI[React 19 Dashboard UI]
+        Redux[Redux Toolkit State]
+        SocketClient[Socket.io Web Socket Client]
     end
 
-    subgraph API_Gateway [API & Real-time Layer]
-        HTTP_Proxy[Express API Routes]
-        SocketServer[Socket.io Server]
-        Auth_Middleware[JWT Auth Middleware]
+    subgraph API_Realtime [API & Real-Time Gateway]
+        Express[Express REST Router]
+        SocketServer[Socket.io WebSocket Server]
+        Auth[JWT Authentication Middleware]
     end
 
-    subgraph Backend_Services [Backend Service Layer]
+    subgraph Core_Services [Core Backend Services]
         Auth_Service[Auth Service]
         Expense_Service[Expense & Split Service]
         Settlement_Service[Settlement Engine]
-        Import_Service[CSV Memory Ingestion]
-        Audit_Service[Audit Log Engine]
+        Import_Service[In-Memory CSV Engine]
+        Audit_Service[Audit Trail Recorder]
     end
 
-    subgraph Storage [Database Layer]
-        PrismaORM[Prisma Client]
-        NeonDB[(Neon PostgreSQL Database)]
+    subgraph Persistence [Database Layer — Neon DB]
+        Prisma[Prisma Client ORM]
+        PostgreSQL[(Neon PostgreSQL Database)]
     end
 
-    %% Client Interactions
+    %% Client flows
     UI --> Redux
-    Redux -->|HTTP REST| HTTP_Proxy
-    UI -->|Bi-directional| SocketClient
-    SocketClient <-->|WebSockets| SocketServer
+    Redux -->|REST HTTP Requests| Express
+    UI --> SocketClient
+    SocketClient <-->|Full Duplex WebSockets| SocketServer
 
-    %% API Gateway Logic
-    HTTP_Proxy --> Auth_Middleware
-    Auth_Middleware --> Backend_Services
-    SocketServer --> Backend_Services
+    %% Gateway to Services
+    Express --> Auth
+    Auth --> Core_Services
+    SocketServer --> Core_Services
 
     %% Services to DB
-    Backend_Services --> PrismaORM
-    PrismaORM --> NeonDB
+    Core_Services --> Prisma
+    Prisma --> PostgreSQL
 ```
 
 ### 📥 In-Memory CSV Ingest pipeline
-The CSV statement parsing pipeline is strictly bound to server memory for maximum security and performance.
+No CSV file ever hits persistent storage. Statements are parsed directly from buffers in memory, scanned for anomalies, and presented for user approval.
 
 ```mermaid
 flowchart LR
-    CSV[CSV Statement File] -->|Upload Buffer| Controller[Import Controller]
-    Controller -->|Buffer| Parse[csv-parse in Memory]
-    Parse -->|JSON Rows| Validate[Anomaly Detection Engine]
-    Validate -->|Analyze DB Context| DB_Check{Database Checks}
-    DB_Check -->|Exhaustive Audit| Row_Save[Create ImportRow Records]
-    Row_Save -->|Status: REVIEW| UI_Review[Interactive Wizard UI]
+    CSV[CSV Statement File] -->|Upload Multipart Buffer| Express[Express Upload Middleware]
+    Express -->|In-Memory Buffer| Parser[csv-parse Engine]
+    Parser -->|JSON Records| AnomalyEngine[12-Point Anomaly Engine]
+    AnomalyEngine -->|Simulation Preview| UI_Wizard[Interactive Review Grid]
+    UI_Wizard -->|Confirm & Approve| Database[(PostgreSQL DB Commit)]
 ```
 
 ---
 
-## ⚡ 2. Core Features
+## ⚡ 2. Core Features & In-Depth Walkthrough
 
-### ⚖️ 1. Multi-Currency Split Calculator
-*   **Equal Splits:** Divides the amount equally among all selected group members.
-*   **Exact Splits:** Users specify exact monetary amounts for each member.
-*   **Percentage Splits:** Splits using percentages totaling exactly 100%.
+### ⚙️ 1. Multi-Currency Split Calculator
+*   **Equal Splits:** Divides the amount equally among active members.
+*   **Exact Splits:** Users input specific values for each individual.
+*   **Percentage Splits:** Values must sum to exactly 100%.
 *   **Share Splits:** Allocates amounts proportionally based on weighted shares (e.g., 2 shares for A, 1 share for B).
-*   **Live Currency Conversion:** Supports 9 currencies with conversion rates powered by seed database calculations.
+*   **Live Currency Conversion:** Supports 9 currencies with conversion rates powered by database configurations (INR, USD, EUR, GBP, JPY, AED, SGD, CAD, AUD).
 
 ### 🧹 2. In-Memory CSV Ingestion & Data Cleaning
 Anomalies are scanned automatically upon statement upload. The user handles them in an interactive multi-step wizard:
@@ -95,7 +94,7 @@ Anomalies are scanned automatically upon statement upload. The user handles them
 
 ---
 
-## 🗄️ 3. Database Design (Entity-Relationship Diagram)
+## 🗄️ 3. Database Design
 
 The database schema is fully normalized in PostgreSQL, using explicit relationships and indexes for fast balance aggregation. The source file is located at [schema.prisma](file:///e:/splitwise/backend/prisma/schema.prisma).
 
@@ -353,8 +352,26 @@ npm run dev
 
 ---
 
-## 📜 6. Developer Guidelines
-Please refer to the following companion documents for specific architectural and operational details:
-*   **[SCOPE.md](file:///e:/splitwise/SCOPE.md)**: Anomaly validation checks and Prisma DB schema definition.
-*   **[DECISIONS.md](file:///e:/splitwise/DECISIONS.md)**: Justifications for architectural design patterns and algorithms.
-*   **[AI_USAGE.md](file:///e:/splitwise/AI_USAGE.md)**: Prompts, workflow integrations, and resolution of developer bugs.
+## 🔍 6. Live Interview Traceability Guide
+
+Use this section to prepare for the live session with evaluators. It links directly to the codebase where key requirements are solved.
+
+### 1. Where are the split calculations coded?
+*   The splits math is evaluated in [expense.service.js](file:///e:/splitwise/backend/src/services/expense.service.js).
+*   It handles EQUAL splits by filtering active members, EXACT inputs, PERCENTAGE validating that sum equals 100%, and SHARES weighted proportions.
+
+### 2. How are CSV anomalies detected?
+*   Open [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js#L21-L175) to view `detectAnomalies`.
+*   You will see the sequential validation blocks checking for negative values, date formatting, duplicate logs, and timeline limits.
+
+### 3. How does the app handle timeline exclusions (Sam's Request)?
+*   Check [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js#L99-L119).
+*   The system compares `row.date` against `member.joinedAt` and `member.leftAt`. If the date is out of range, they are excluded from the split.
+
+### 4. Where is the transaction simplification (Aisha's Request)?
+*   Open [settlement.service.js](file:///e:/splitwise/backend/src/services/settlement.service.js#L6-L50) to find the greedy match loop.
+*   You can trace how debtors and creditors are sorted and combined to produce minimum payments.
+
+### 5. How are multi-currency rates handled (Priya's Request)?
+*   Refer to the `Currency` and `ExchangeRate` queries in [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js#L355-L362) and the conversion helper in [expense.service.js](file:///e:/splitwise/backend/src/services/expense.service.js).
+*   Any dollar transaction is normalized to default INR balances using dynamic db lookups.

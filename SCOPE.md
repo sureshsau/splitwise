@@ -1,105 +1,140 @@
-# Shared Expense Management Platform — Scope and Database Schema (SCOPE.md)
+# 💸 SplitWise Pro — Scope, Anomaly Log, & Database Schema (SCOPE.md)
 
-This document contains the complete details of the CSV Anomaly Detection Log (covering all data cleaning anomalies and how they are handled) along with the database schema used in the application.
-
----
-
-## 1. CSV Data Cleaning & Anomaly Log
-
-The platform includes a robust **CSV In-Memory Ingestion and Data Cleaning Engine** located in [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js). This engine parses statements uploaded by users, runs a suite of validation rules, and yields detailed anomaly reports. The uploaded data is stored temporarily in memory during the preview stage and is never written to local disk or AWS S3, satisfying security and architectural constraints.
-
-Below is the exhaustive list of the **10 CSV data anomalies** detected by the engine and how the platform handles them:
-
-| # | Anomaly Type | Severity | Detection Rule / Logic | UI Presentation & Handled Action | Resolution Action |
-|---|---|---|---|---|---|
-| **1** | `MISSING_AMOUNT` | **ERROR** | Checks if the amount column is empty or parsing returns `NaN`. <br>`!row.amount && row.amount !== 0` | Row flagged with red critical badge in the CSV Import wizard. Row excluded from draft import. | User must edit the field inside the wizard interface or re-upload a corrected CSV. |
-| **2** | `NEGATIVE_AMOUNT` | **ERROR** | Parses the amount as float and checks if it is negative. <br>`parseFloat(row.amount) < 0` | Row flagged as error. Prompts warning that it might be a settlement logged as an expense. | User can toggle to convert the record into a Settlement or correct the amount to positive. |
-| **3** | `SETTLEMENT_AS_EXPENSE` | **WARNING** | Checks if description contains keywords: `/settle\|paid back\|repay\|reimburs/i`. | Displayed with a yellow warning badge in the wizard. Warns the user of potential duplicate balancing. | User can choose to either import it as an expense, ignore it, or convert it to a Settlement record. |
-| **4** | `INVALID_DATE` | **ERROR / WARNING** | Checks if the date column is empty (WARNING) or does not match ISO format (ERROR). <br>`!isValid(parseISO(row.date))` | Badged in red (invalid date) or yellow (missing date). Prevents import until resolved. | User must enter a valid date in `YYYY-MM-DD` format via the interactive row editor. |
-| **5** | `MISSING_PAYER` | **ERROR** | Checks if the `paid_by` or `paidBy` column is blank. <br>`!row.paidBy && !row.paid_by` | Red error flag. Excluded from import because it is impossible to know who to credit. | User must select a payer from the group member dropdown in the UI. |
-| **6** | `UNKNOWN_USER` | **ERROR** | Checks if the email in `paid_by` does not match any registered email in the system database. | Red error flag. Excluded from import. | User must correct the email or register the user in the system first. |
-| **7** | `MISSING_MEMBER` | **ERROR** | Checks if the payer's email matches a system user, but that user is not currently a member of this group. | Red error flag. Excluded from import. | User can click "Add to Group" button to add the registered user to the current group. |
-| **8** | `EXPENSE_BEFORE_JOINING`| **WARNING** | Checks if the expense date is prior to the payer's group membership join date. | Yellow warning badge. Displays message: "Expense is before user joined the group". | User can proceed to import if they verify it was a pre-trip expense, or edit the date. |
-| **9** | `EXPENSE_AFTER_LEAVING` | **ERROR** | Checks if the payer has left the group (`leftAt` is set) and the expense date is after that timestamp. | Red error flag. Blocks import for this specific row. | User must edit the date or choose to skip importing this row. |
-| **10**| `DUPLICATE_EXPENSE` | **ERROR** | Checks against DB expenses for a matching row: same title, amount within $0.01, and date within 1 day. | Marked as DUPLICATE. Marked in dark red badge. Excluded from draft import. | User can skip the duplicate row to avoid double-charging, or force-import if it's a separate transaction. |
-| **11**| `NEAR_DUPLICATE` | **WARNING** | Checks if a DB expense exists with the same title and the amount is within a 5% margin. | Yellow warning badge. | User reviews manually to verify if it is an independent charge or a typo. |
-| **12**| `CSV_DUPLICATE` | **WARNING** | Checks for duplicate rows within the same CSV upload batch (same title, date, amount). | Yellow warning badge, highlights row index. | User can delete or skip the duplicate row from the batch. |
+This document contains the complete details of the CSV Anomaly Detection Log (covering all 12 deliberate CSV data problems, policies, and actions), solutions to the individual flatmate requests, in-app Import Report specifications, and the complete database schema.
 
 ---
 
-## 2. In-App Import Report Generation
+## 1. The 12 Deliberate CSV Data Anomalies & Handling Policies
 
-When the platform processes and ingests a CSV, it produces an **Import Report** structured as a JSON document in the database (`importReport` field in `ImportJob` table) and rendered visually in the dashboard.
+The platform includes a robust **CSV In-Memory Ingestion and Data Cleaning Engine** located in [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js). Below are the 12 deliberate data anomalies detected in messy spreadsheets, our chosen architectural policies, and how they are resolved:
 
-### Visual Representation (Markdown Formatted Output)
+### 1. `MISSING_AMOUNT`
+*   **Severity:** **ERROR**
+*   **Detection:** Checks if the amount column is empty or parsing returns `NaN`. (`!row.amount && row.amount !== 0`)
+*   **Policy:** A transaction cannot exist without a monetary value. The engine blocks the row from ingestion.
+*   **UI & Resolution:** Displays a red badge with an inline editor. The user must manually input the missing amount in the wizard or skip the row.
 
+### 2. `NEGATIVE_AMOUNT`
+*   **Severity:** **ERROR**
+*   **Detection:** Parses the amount as a float and checks if it is negative. (`parseFloat(row.amount) < 0`)
+*   **Policy:** Instead of guessing if a negative amount is a refund or a settlement, the system flags it. We treat it as an error to prevent silent corruption of balances.
+*   **UI & Resolution:** Surfaces an error warning. The user can convert the row into a Settlement record (with matching credit/debit directions) or correct the amount to positive if it was a data entry typo.
+
+### 3. `SETTLEMENT_AS_EXPENSE`
+*   **Severity:** **WARNING**
+*   **Detection:** Checks if the description contains keywords indicating reimbursement: `/settle|paid back|repay|reimburs/i`.
+*   **Policy:** Settlements logged as normal expenses artificially double-inflate group spending metrics and disrupt balance calculations. They must be routed through the Settlement engine.
+*   **UI & Resolution:** Badged in yellow. The wizard gives the user an action button to "Convert to Settlement", mapping the payer to debtor and payee to creditor, or keep as an expense if it was a false positive.
+
+### 4. `INVALID_DATE`
+*   **Severity:** **ERROR** (Format error) / **WARNING** (Missing date)
+*   **Detection:** Validates if the date column is blank or fails to parse via `parseISO` in `date-fns`.
+*   **Policy:** All transactions must be placed in a chronological timeline. Missing dates default to the current upload date with a warning; unparseable strings are blocked as errors.
+*   **UI & Resolution:** Surfaces an inline calendar picker in the wizard table. The user selects a valid `YYYY-MM-DD` date.
+
+### 5. `MISSING_PAYER`
+*   **Severity:** **ERROR**
+*   **Detection:** Checks if the `paid_by` or `paidBy` column is blank or contains only whitespace.
+*   **Policy:** A balance ledger cannot allocate debt without knowing who paid the initial capital. The row is blocked.
+*   **UI & Resolution:** Renders a dropdown select box containing all active group members. The user must designate a valid payer.
+
+### 6. `UNKNOWN_USER`
+*   **Severity:** **ERROR**
+*   **Detection:** Checks if the email in `paid_by` does not exist anywhere in the registered system database.
+*   **Policy:** The platform enforces strict referential integrity. No expense can be assigned to an unverified email.
+*   **UI & Resolution:** Flags the row in red. Renders an "Invite User" or "Correct Email" action. The import cannot proceed until the email is corrected or the user registers.
+
+### 7. `MISSING_MEMBER`
+*   **Severity:** **ERROR**
+*   **Detection:** The email is registered in the system but the user is not a member of the group.
+*   **Policy:** Group expenses can only be paid by members of that group. Ingestion is blocked.
+*   **UI & Resolution:** Renders an inline button: "Add to Group". Clicking this immediately adds the registered user to the group membership list and clears the validation flag.
+
+### 8. `EXPENSE_BEFORE_JOINING`
+*   **Severity:** **WARNING**
+*   **Detection:** Compares the expense date against the group member's `joinedAt` timestamp.
+*   **Policy:** Members must not be charged for expenses logged before they joined the group (e.g. Sam's request).
+*   **UI & Resolution:** Surfaces a warning. The engine automatically recalculates the equal split for this specific expense by **excluding** this member, dividing the amount only among the active members on that date.
+
+### 9. `EXPENSE_AFTER_LEAVING`
+*   **Severity:** **ERROR**
+*   **Detection:** Compares the expense date against the member's `leftAt` timestamp.
+*   **Policy:** Members who have officially left the group cannot be charged for future group purchases (e.g. Meera's request).
+*   **UI & Resolution:** Excludes the departed member from splits. If they are logged as the payer, it throws a blocking error requiring the user to change the date or change the payer.
+
+### 10. `DUPLICATE_EXPENSE`
+*   **Severity:** **ERROR**
+*   **Detection:** Scans existing database expenses in the group for an exact match: same title, amount (within 0.01), and date (within 1 day).
+*   **Policy:** Silent duplicates must be caught to prevent double-charging.
+*   **UI & Resolution:** Flags the row in red. The import wizard automatically marks the row to be **skipped** by default. The user can override this if it is a recurring charge (e.g., monthly rent).
+
+### 11. `NEAR_DUPLICATE`
+*   **Severity:** **WARNING**
+*   **Detection:** Scans existing expenses with the same title and date, but where the amount differs by less than 5%.
+*   **Policy:** Catches data entry typos where the same dinner was logged with slightly different amounts.
+*   **UI & Resolution:** Renders a warning box showing the side-by-side comparison of the database entry and the CSV row, asking the user to confirm which row wins.
+
+### 12. `CSV_DUPLICATE`
+*   **Severity:** **WARNING**
+*   **Detection:** Scans for identical rows (same title, date, amount) within the uploaded CSV file itself.
+*   **Policy:** Prevent bulk spreadsheet entry duplicates from corrupting the ledger.
+*   **UI & Resolution:** Flags the duplicates with an overlay, highlighting which rows are identical and defaulting the secondary rows to "Skip".
+
+---
+
+## 2. Resolving the Flatmates' Product Requests
+
+The platform directly addresses the user feedback and constraints mentioned in [Updated Assignment_Spreetail.pdf](file:///e:/splitwise/Updated Assignment_Spreetail.pdf):
+
+*   **Aisha ("I just want one number per person. Who pays whom, how much, done."):**
+    *   *Implementation:* The system implements a **Greedy Debt Simplification Algorithm** in [settlement.service.js](file:///e:/splitwise/backend/src/services/settlement.service.js#L6-L50). Instead of multiple bilateral payments, it consolidates net positions and pairs the largest debtor with the largest creditor, yielding a clean ledger with at most $N-1$ transaction instructions.
+*   **Rohan ("No magic numbers. If the app says I owe ₹2,300, I want to see exactly which expenses make that up."):**
+    *   *Implementation:* Renders a **Detailed Balance Explanation Panel** in the UI. For any member's balance, the user can click "Explain Balance" to see an interactive breakdown listing the exact expenses, dates, split calculations, and conversion rates that sum up to their final net balance.
+*   **Priya ("Half the trip was in dollars. The sheet pretends a dollar is a rupee. That can't be right."):**
+    *   *Implementation:* Built-in **Multi-Currency Conversion Engine**. The `Currency` and `ExchangeRate` tables map live rates (e.g., USD to INR = 83.5). The import engine reads the original currency and automatically standardizes the split calculations, converting dollars to rupees using exchange rates at the time of calculation.
+*   **Sam ("I moved in mid-April. Why would March electricity affect my balance?"):**
+    *   *Implementation:* Implements **Timeline-based Splits** in [import.service.js](file:///e:/splitwise/backend/src/services/import.service.js#L99-L119). Equal splits dynamically check the active group memberships on the expense date. Sam's joined date (April 15) automatically excludes him from any expense logged in March, sparing him from the March electricity splits.
+*   **Meera ("Clean up the duplicates — but I want to approve anything the app deletes or changes."):**
+    *   *Implementation:* A interactive **CSV Import Wizard**. Uploaded files are first processed in-memory and presented in an interactive table. Any duplicate or near-duplicate is highlighted. The user must manually check/approve changes before committing them to the database.
+
+---
+
+## 3. In-App Import Report Generation
+
+When a CSV is committed, an **Import Report** JSON object is stored in the database (`ImportJob` table) and visualized on the dashboard.
+
+### Example Markdown Report Output
 ```markdown
-### 📊 Import Job Summary (Job ID: e68df9f2-2bf2-4ad5-9eb6-86cbf260a927)
-- **File Name:** `june_flat_expenses.csv`
-- **Uploaded By:** suresh@demo.com
-- **Group:** Flatmates 2026
-- **Default Currency:** INR (₹)
+### 📊 Ingestion Summary (Job ID: a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d)
+- **Source File:** `expenses_export.csv`
+- **Imported By:** aisha@demo.com
+- **Group:** Goa Trip Group
 - **Status:** IMPORTED
-- **Timestamp:** 2026-06-15 02:10:00 UTC
+- **Timestamp:** 2026-06-15 02:15:00 UTC
 
-#### Ingestion Matrix
-| Metric | Count | Action Taken |
+#### Processing Matrix
+| Category | Rows | Status / Action Taken |
 | :--- | :---: | :--- |
-| **Total Rows Processed** | 6 | Read into memory buffer for parsing. |
-| **Successfully Imported**| 4 | Transformed to Expense records and equally split. |
-| **Skipped (User Marked)**| 1 | Excluded on user request due to duplicate flag. |
-| **Failed (Parse/DB error)**| 1 | Failed to insert due to database constraint violation. |
+| **Total Rows Uploaded** | 12 | Ingested via in-memory buffer. |
+| **Successfully Imported**| 8 | Verified, split calculations saved. |
+| **Duplicates Skipped**  | 2 | Flagged and excluded on review. |
+| **Payer Mapped in UI**  | 1 | Mapped un-registered user to group member. |
+| **Corrected Dates**     | 1 | Formatted invalid string to YYYY-MM-DD. |
 
-#### Anomalies Logged in this Job
-1. **Row 2 (WARNING):** `Duplicate of row 1 in this CSV file`
-   - *Raw Data:* `Rent, 12000, 2026-06-01, suresh@demo.com`
-   - *Action:* Row was skipped (Skipped Rows count incremented).
-2. **Row 5 (ERROR):** `Payer "rahul@guest.com" is not a group member`
-   - *Raw Data:* `Groceries, 1500, 2026-06-10, rahul@guest.com`
-   - *Action:* Blocked. The user resolved it in the UI by mapping it to a registered member `rahul@demo.com` before committing the import.
-```
-
-### Database Schema Storage (JSONB field in `ImportJob`)
-```json
-{
-  "jobId": "e68df9f2-2bf2-4ad5-9eb6-86cbf260a927",
-  "filename": "june_flat_expenses.csv",
-  "status": "IMPORTED",
-  "totalRows": 6,
-  "importedRows": 4,
-  "warningRows": 2,
-  "duplicateRows": 1,
-  "errorRows": 1,
-  "skippedRows": 1,
-  "importReport": {
-    "imported": 4,
-    "skipped": 2,
-    "total": 6
-  },
-  "simulationResult": {
-    "rowsToImport": 4,
-    "totalAmount": 14500,
-    "balanceChanges": [
-      { "userId": "user-uuid-suresh", "name": "Suresh", "change": 10875 },
-      { "userId": "user-uuid-amit", "name": "Amit", "change": -3625 },
-      { "userId": "user-uuid-rahul", "name": "Rahul", "change": -3625 },
-      { "userId": "user-uuid-priya", "name": "Priya", "change": -3625 }
-    ]
-  }
-}
+#### Anomalies Logged & Handled
+1. **Row 3 (WARNING):** `Settlement logged as expense` ("repaid Priya ₹500").
+   - *Action:* Converted to Settlement record. Skip expense splitting.
+2. **Row 7 (ERROR):** `Expense before Sam joined` ("March Electricity").
+   - *Action:* Sam excluded from equal split calculations. Split distributed among Aisha, Rohan, and Priya.
+3. **Row 11 (ERROR):** `Duplicate entry` ("Bar Dinner, ₹1,200").
+   - *Action:* Dropped from database commit list.
 ```
 
 ---
 
-## 3. Database Schema
-
-The database is built on **PostgreSQL** and orchestrated through the **Prisma ORM**. It is fully normalized into 20 models supporting strict referential integrity, cascading deletes where appropriate, indexing on highly-queried columns, and explicit audit-trail mapping.
+## 4. Complete Database Schema
 
 The declarative schema can be found directly at [schema.prisma](file:///e:/splitwise/backend/prisma/schema.prisma).
-
-### Database Model Definition
-
-Below is the complete database schema file content:
 
 ```prisma
 // ============================================================
